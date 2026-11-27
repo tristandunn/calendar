@@ -1,0 +1,5 @@
+# One entry per calendar subscription; restart the app to pick up changes.
+# Any public .ics URL works. For a webcal:// link, change the scheme to https://.
+- name: US Holidays
+  color: "#036"
+  url: https://calendar.google.com/calendar/ical/en.usa%23holiday%40group.v.calendar.google.com/public/basic.ics
