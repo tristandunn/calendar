@@ -725,7 +725,7 @@ def connect_reload_keys(window, &)
   window.add_controller(keys)
 end
 
-application = Gtk::Application.new("com.example.calendar", :default_flags)
+application = Gtk::Application.new("com.tristandunn.calendar", :default_flags)
 
 application.signal_connect("activate") do |app|
   subscriptions = Subscriptions.load
