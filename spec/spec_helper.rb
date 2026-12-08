@@ -25,7 +25,7 @@ require "active_support/core_ext/time/calculations"
 require "icalendar"
 require "icalendar/recurrence"
 
-%w(config month text subscriptions feed events lanes).each { |name| require_relative "../lib/#{name}" }
+%w(config month text subscriptions settings feed events lanes).each { |name| require_relative "../lib/#{name}" }
 
 Dir[File.join(__dir__, "support", "**", "*.rb")].each { |file| require file }
 

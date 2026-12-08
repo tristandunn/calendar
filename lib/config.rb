@@ -4,6 +4,7 @@
 ROOT_DIR = File.expand_path("..", __dir__)
 CONFIG_PATH = File.join(ROOT_DIR, "subscriptions.yml")
 LOCAL_CONFIG_PATH = File.join(ROOT_DIR, "subscriptions.local.yml") # private feeds, not committed
+SETTINGS_PATH = File.join(ROOT_DIR, "settings.yml") # what is shown, written by the app
 CACHE_DIR = File.join(ROOT_DIR, "cache")
 CACHE_MAX_AGE = 12 * 60 * 60 # refetch a feed at most twice a day
 

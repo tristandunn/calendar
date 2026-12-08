@@ -7,6 +7,7 @@ A minimal calendar with read-only subscriptions.
 * A month grid that scrolls a week at a time.
 * A day with more events than fit shows how many more there are.
 * Subscribe to any public `.ics` feed, with a color for each one.
+* Show or hide each calendar from a sidebar, opened with the calendar button.
 * Recurring events are expanded, and times are shown in the local time zone.
 * Feeds are cached and only downloaded again after 12 hours, or when reloaded.
 
@@ -54,6 +55,9 @@ to `https://`.
 Private subscriptions can go in `subscriptions.local.yml`, in the same format.
 It's ignored by `git`, never created for you, and its entries come after those
 in `subscriptions.yml`.
+
+Which calendars are hidden, and whether the sidebar is open, are saved in
+`settings.yml`.
 
 All downloaded feeds are cached in `cache/`.
 

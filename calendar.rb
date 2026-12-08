@@ -19,11 +19,13 @@ require "active_support/core_ext/time/calculations"
 require "icalendar"
 require "icalendar/recurrence"
 
-%w(config month text subscriptions feed events lanes).each do |name|
+%w(config month text subscriptions settings feed events lanes).each do |name|
   require_relative "lib/#{name}"
 end
 
 EVENTS_PER_CELL = 3
+HEADER_PADDING = 8
+SIDEBAR_WIDTH = 220
 WEEKDAYS = %w(SUN MON TUE WED THU FRI SAT).freeze
 
 # Date => [event hash], replaced wholesale once feeds finish loading.
@@ -68,6 +70,37 @@ CSS = <<~STYLE
     padding: 0 8px 0 8px;
   }
   .nav button.chevron image { -gtk-icon-size: 12px; }
+  .nav button.calendars image { -gtk-icon-size: 16px; }
+  .nav button.calendars:checked { background: #dcdce1; }
+
+  .sidebar {
+    background-color: #f2f2f4;
+    border-right: 1px solid #d3d3d8;
+  }
+  .sidebar-heading {
+    color: #86868b;
+    font-size: 14px;
+    font-weight: bold;
+    padding: 14px 16px 6px 16px;
+  }
+  .sidebar checkbutton {
+    color: #1d1d1f;
+    font-size: 16px;
+    padding: 6px 16px 6px 16px;
+  }
+  .sidebar check {
+    -gtk-icon-size: 14px;
+    background-image: none;
+    border-radius: 4px;
+    border-style: solid;
+    border-width: 1px;
+    box-shadow: none;
+    margin-right: 8px;
+    min-height: 14px;
+    min-width: 14px;
+    padding: 0;
+  }
+  .sidebar check:checked { color: #ffffff; }
 
   .weekdays { background-color: #fafafa; }
   .weekday {
@@ -149,14 +182,17 @@ def toggle_class(widget, name, enabled)
   end
 end
 
-# Build one CSS rule per feed to color its all-day events.
+# Build the CSS rules per feed that color its events and its checkbox.
 #
 # @param subscriptions [Array<Hash{Symbol => Object}>] The subscriptions to read.
 # @return [String] The rules, one per line.
 def feed_css(subscriptions)
   subscriptions.map do |subscription|
-    ".event.allday.feed-#{subscription[:index]}, .dot.feed-#{subscription[:index]} " \
-      "{ background-color: #{subscription[:color]}; }"
+    feed  = "feed-#{subscription[:index]}"
+    check = ".sidebar checkbutton.#{feed} check"
+
+    ".event.allday.#{feed}, .dot.#{feed}, #{check}:checked { background-color: #{subscription[:color]}; }\n" \
+      "#{check} { border-color: #{subscription[:color]}; }"
   end.join("\n")
 end
 
@@ -387,16 +423,59 @@ def build_refresh
   control
 end
 
+# Build the button that opens and closes the sidebar.
+#
+# @param open [Boolean] Whether the sidebar starts open.
+# @return [Gtk::ToggleButton] The button, which keeps to the right of its control.
+def sidebar_button(open)
+  button = Gtk::ToggleButton.new
+  button.icon_name = "x-office-calendar-symbolic"
+  button.tooltip_text = "Show or Hide Calendars"
+  button.active = open
+  button.add_css_class("calendars")
+  button.halign = :end
+  button.hexpand = true
+  button
+end
+
+# Build the control with the button that opens and closes the sidebar.
+#
+# @param open [Boolean] Whether the sidebar starts open.
+# @return [Gtk::Box] The control, styled like the navigation.
+def build_sidebar_toggle(open)
+  control = Gtk::Box.new(:horizontal, 0)
+  control.add_css_class("nav")
+  control.valign = :center
+  control.hexpand = false
+  control.append(sidebar_button(open))
+  align_sidebar_toggle(control, open)
+  control
+end
+
+# Widen the sidebar control while the sidebar is open, which moves its button to
+# the right edge of the sidebar.
+#
+# The button is inset from that edge as far as the header bar pads its contents.
+#
+# @param control [Gtk::Box] The sidebar control.
+# @param open [Boolean] Whether the sidebar is open.
+# @return [void]
+def align_sidebar_toggle(control, open)
+  control.set_size_request(open ? SIDEBAR_WIDTH - (HEADER_PADDING * 2) : -1, -1)
+end
+
 # Build the header bar that holds the title and navigation.
 #
+# @param toggle [Gtk::Box] The sidebar control.
 # @param title [Gtk::Label] The heading.
 # @param nav [Gtk::Box] The navigation.
 # @param refresh [Gtk::Box] The refresh control.
 # @return [Gtk::HeaderBar] The header bar.
-def build_headerbar(title, nav, refresh)
+def build_headerbar(toggle, title, nav, refresh)
   headerbar = Gtk::HeaderBar.new
   headerbar.title_widget = Gtk::Label.new("")
   headerbar.decoration_layout = ":close"
+  headerbar.pack_start(toggle)
   headerbar.pack_start(title)
   headerbar.pack_end(nav)
   headerbar.pack_end(refresh)
@@ -492,19 +571,105 @@ def month_title(month)
   )
 end
 
+# Build the checkbox of one calendar, labelled with its name.
+#
+# @param subscription [Hash{Symbol => Object}] The subscription the checkbox is for.
+# @return [Gtk::CheckButton] The checkbox.
+def named_check(subscription)
+  name = Gtk::Label.new(subscription[:name])
+  name.xalign = 0
+  name.ellipsize = :end
+
+  check = Gtk::CheckButton.new
+  check.child = name
+  check.add_css_class("feed-#{subscription[:index]}")
+  check
+end
+
+# Build the checkbox that shows or hides one calendar.
+#
+# @param subscription [Hash{Symbol => Object}] The subscription the checkbox controls.
+# @param settings [Hash{Symbol => Object}] The saved settings, updated in place.
+# @param redraw [Proc] Called after a calendar is shown or hidden.
+# @return [Gtk::CheckButton] The checkbox.
+def calendar_check(subscription, settings, redraw)
+  check = named_check(subscription)
+  check.active = Settings.visible?(settings, subscription)
+  check.signal_connect("toggled") do
+    Settings.show(settings, subscription, check.active?)
+    Settings.save(settings)
+    redraw.call
+  end
+  check
+end
+
+# Build the list of calendar checkboxes.
+#
+# @param source [Hash{Symbol => Object}] The subscriptions and settings.
+# @param redraw [Proc] Called after a calendar is shown or hidden.
+# @return [Gtk::Box] The list under its heading.
+def calendar_list(source, redraw)
+  heading = Gtk::Label.new("Calendars")
+  heading.xalign = 0
+  heading.add_css_class("sidebar-heading")
+
+  list = Gtk::Box.new(:vertical, 2)
+  list.append(heading)
+  source[:subscriptions].each do |subscription|
+    list.append(calendar_check(subscription, source[:settings], redraw))
+  end
+  list
+end
+
+# Build the scrollable sidebar.
+#
+# @param source [Hash{Symbol => Object}] The subscriptions and settings.
+# @param redraw [Proc] Called after a calendar is shown or hidden.
+# @return [Gtk::ScrolledWindow] The sidebar, hidden unless it was left open.
+def build_sidebar(source, redraw)
+  sidebar = Gtk::ScrolledWindow.new
+  sidebar.set_policy(:never, :automatic)
+  sidebar.set_size_request(SIDEBAR_WIDTH, -1)
+  sidebar.hexpand = false
+  sidebar.add_css_class("sidebar")
+  sidebar.child = calendar_list(source, redraw)
+  sidebar.visible = source[:settings][:sidebar]
+  sidebar
+end
+
+# Open and close the sidebar with its button, and remember which it is.
+#
+# @param button [Gtk::ToggleButton] The sidebar button.
+# @param sidebar [Gtk::Widget] The widget the button shows and hides.
+# @param settings [Hash{Symbol => Object}] The saved settings, updated in place.
+# @return [void]
+def connect_sidebar(button, sidebar, settings)
+  # A workaround for the button doing nothing on some launches. Holding Ruby
+  # references to the button and sidebar stops it, though why is not known.
+  (@kept ||= []).push(button, sidebar)
+
+  button.signal_connect("toggled") do
+    sidebar.visible = button.active?
+    align_sidebar_toggle(button.parent, button.active?)
+    settings[:sidebar] = button.active?
+    Settings.save(settings)
+  end
+end
+
 # Update the day number, styling, and events of one cell.
 #
 # @param widgets [Array<Gtk::Widget>] The cell, its day number label, and its events box.
 # @param day [Date] The day to show.
 # @param month [Date] The first day of the focused month.
 # @param lanes [Array<Hash{Symbol => Object}, nil>] The all-day events of the day by row.
+# @param events [Array<Hash{Symbol => Object}>] The events of the day.
 # @return [void]
-def render_cell(widgets, day, month, lanes)
+def render_cell(widgets, day, month, lanes, events)
   cell, number, events_box = widgets
   number.text = day.day.to_s
   toggle_class(cell, "other", day.month != month.month)
   toggle_class(number, "today", day == Date.today)
-  fill_events(events_box, lanes, EVENTS_BY_DATE[day] || [], day)
+  fill_events(events_box, lanes, events, day)
 end
 
 # Redraw the title and every cell for the current anchor.
@@ -512,15 +677,17 @@ end
 # @param view [Hash{Symbol => Object}] The anchor and scroll state.
 # @param title [Gtk::Label] The heading.
 # @param cells [Array<Array<Gtk::Widget>>] The cells to draw into.
+# @param source [Hash{Symbol => Object}] The subscriptions and settings.
 # @return [void]
-def render_month(view, title, cells)
+def render_month(view, title, cells, source)
   days  = Month.days(view[:anchor])
   month = Month.focus(days)
 
   title.markup = month_title(month)
-  lanes = Lanes.assign(days, EVENTS_BY_DATE)
+  events = Settings.visible_events(source[:settings], source[:subscriptions], EVENTS_BY_DATE, days)
+  lanes  = Lanes.assign(days, events)
 
-  days.each_with_index { |day, index| render_cell(cells[index], day, month, lanes[day]) }
+  days.each_with_index { |day, index| render_cell(cells[index], day, month, lanes[day], events[day]) }
 end
 
 # Move the anchor to the grid of the month before or after the focused one.
@@ -590,13 +757,14 @@ end
 # @param title [Gtk::Label] The heading.
 # @param cells [Array<Array<Gtk::Widget>>] The cells to draw into.
 # @param buttons [Hash{Symbol => Gtk::Button}] The buttons by name.
+# @param source [Hash{Symbol => Object}] The subscriptions and settings.
 # @return [Proc] The redraw.
-def build_render(box, title, cells, buttons)
+def build_render(box, title, cells, buttons, source)
   # Kept in a hash rather than plain locals: the handlers only write it and
   # the render lambda only reads it, which reads as a dead store to RuboCop's
   # Lint/UselessAssignment, whose autocorrect deletes the write.
   view = { anchor: Month.anchor(Date.today), scrolled: 0.0 }
-  render = -> { render_month(view, title, cells) }
+  render = -> { render_month(view, title, cells, source) }
 
   connect_nav(buttons, view, render)
   box.add_controller(build_scroll(view, render))
@@ -604,40 +772,67 @@ def build_render(box, title, cells, buttons)
   render
 end
 
-# Build the weekday row and month grid, and set them as the child of the window.
+# Build the column with the weekday row above the month grid.
+#
+# @param grid [Gtk::Grid] The month grid.
+# @return [Gtk::Box] The column.
+def build_month_column(grid)
+  box = Gtk::Box.new(:vertical, 0)
+  box.hexpand = true
+  box.append(build_weekdays)
+  box.append(grid)
+  box
+end
+
+# Build the sidebar, weekday row, and month grid, and set them as the child of
+# the window.
 #
 # @param window [Gtk::ApplicationWindow] The window to add the content to.
 # @param title [Gtk::Label] The heading.
 # @param buttons [Hash{Symbol => Gtk::Button}] The buttons by name.
-# @return [Proc] The redraw.
-def build_body(window, title, buttons)
-  grid  = build_grid
-  cells = build_cells(grid)
+# @param source [Hash{Symbol => Object}] The subscriptions and settings.
+# @return [Array<Object>] The redraw and the sidebar.
+def build_body(window, title, buttons, source)
+  grid    = build_grid
+  box     = build_month_column(grid)
+  redraw  = build_render(box, title, build_cells(grid), buttons, source)
+  sidebar = build_sidebar(source, redraw)
 
-  box = Gtk::Box.new(:vertical, 0)
-  box.append(build_weekdays)
-  box.append(grid)
-  window.child = box
+  window.child = Gtk::Box.new(:horizontal, 0)
+  window.child.append(sidebar)
+  window.child.append(box)
 
-  build_render(box, title, cells, buttons)
+  [redraw, sidebar]
+end
+
+# Build the empty main window.
+#
+# @param application [Gtk::Application] The application that owns the window.
+# @return [Gtk::ApplicationWindow] The window.
+def base_window(application)
+  window = Gtk::ApplicationWindow.new(application)
+  window.title = "Calendar"
+  window.set_default_size(820, 680)
+  window
 end
 
 # Build the main window.
 #
 # @param application [Gtk::Application] The application that owns the window.
+# @param source [Hash{Symbol => Object}] The subscriptions and settings.
 # @return [Array<Object>] The window, its redraw, and its refresh button.
-def build_window(application)
-  window = Gtk::ApplicationWindow.new(application)
-  window.title = "Calendar"
-  window.set_default_size(820, 680)
-
+def build_window(application, source)
+  window  = base_window(application)
   title   = build_title
   buttons = build_buttons
   refresh = build_refresh
+  toggle  = build_sidebar_toggle(source[:settings][:sidebar])
 
-  window.titlebar = build_headerbar(title, build_nav(buttons), refresh)
+  window.titlebar = build_headerbar(toggle, title, build_nav(buttons), refresh)
+  redraw, sidebar = build_body(window, title, buttons, source)
+  connect_sidebar(toggle.first_child, sidebar, source[:settings])
 
-  [window, build_body(window, title, buttons), refresh.first_child]
+  [window, redraw, refresh.first_child]
 end
 
 # Download the feeds again off the main loop and redraw when they are loaded.
@@ -734,7 +929,7 @@ application.signal_connect("activate") do |app|
 
   # Draw immediately from cache, then refresh stale feeds off the main loop.
   EVENTS_BY_DATE.replace(Events.collect(subscriptions, refresh: false))
-  window, redraw, button = build_window(app)
+  window, redraw, button = build_window(app, { subscriptions: subscriptions, settings: Settings.load })
   loader = { subscriptions: subscriptions, redraw: redraw, button: button, running: false }
 
   button.signal_connect("clicked") { reload_feeds(loader, force: true) }
